@@ -225,6 +225,7 @@ function renderCards(repos) {
           ${isPinned ? '<span class="featured-badge">Featured</span>' : ""}
         </div>
         <p class="card-desc">${repo.description ? escHtml(repo.description) : "No description provided."}</p>
+        <button class="readmore-btn" type="button">Read more →</button>
         <div class="card-meta">
           <span class="tag-dot" style="color:${meta.color}">
             <span class="dot-sm" style="background:${meta.color}"></span>${meta.label}
@@ -239,6 +240,8 @@ function renderCards(repos) {
           <a class="card-link share-fb" href="${fbUrl}" target="_blank" rel="noopener">${FB_ICON} Facebook</a>
         </div>
       </div>`;
+
+    card.querySelector(".readmore-btn").addEventListener("click", () => openReadme(repo));
 
     grid.appendChild(card);
     requestAnimationFrame(() => {
@@ -294,6 +297,111 @@ function initNav() {
 }
 
 /* ============================================
+   README MODAL
+   ============================================ */
+const readmeCache = {};
+
+function ensureModal() {
+  let m = document.getElementById("readmeModal");
+  if (m) return m;
+
+  m = document.createElement("div");
+  m.id = "readmeModal";
+  m.className = "modal";
+  m.hidden = true;
+  m.innerHTML = `
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="readmeTitle">
+      <div class="modal-head">
+        <h3 id="readmeTitle"></h3>
+        <button class="modal-close" type="button" aria-label="Close" data-close>✕</button>
+      </div>
+      <div class="modal-body markdown-body" id="readmeBody"></div>
+      <div class="modal-foot">
+        <a id="readmeGh" class="card-link" target="_blank" rel="noopener">Open on GitHub ↗</a>
+      </div>
+    </div>`;
+  document.body.appendChild(m);
+
+  m.addEventListener("click", e => {
+    if (e.target.hasAttribute("data-close")) closeReadme();
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeReadme();
+  });
+  return m;
+}
+
+function closeReadme() {
+  const m = document.getElementById("readmeModal");
+  if (!m || m.hidden) return;
+  m.hidden = true;
+  document.body.classList.remove("modal-open");
+}
+
+function fixReadmeLinks(html, repo) {
+  const branch   = repo.default_branch || "main";
+  const rawBase  = `https://raw.githubusercontent.com/${GITHUB_USERNAME}/${repo.name}/${branch}/`;
+  const blobBase = `${repo.html_url}/blob/${branch}/`;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+
+  doc.querySelectorAll("a.anchor").forEach(a => a.remove());
+
+  doc.querySelectorAll("img").forEach(img => {
+    const src = img.getAttribute("src") || "";
+    if (src && !/^(https?:|data:)/i.test(src)) {
+      img.setAttribute("src", rawBase + src.replace(/^\.?\//, ""));
+    }
+    img.removeAttribute("srcset");
+    img.loading = "lazy";
+  });
+
+  doc.querySelectorAll("a[href]").forEach(a => {
+    const href = a.getAttribute("href");
+    if (href.startsWith("#")) { a.removeAttribute("href"); return; }
+    if (!/^(https?:|mailto:)/i.test(href)) {
+      a.setAttribute("href", blobBase + href.replace(/^\.?\//, ""));
+    }
+    a.target = "_blank";
+    a.rel = "noopener";
+  });
+
+  return doc.body.innerHTML;
+}
+
+async function openReadme(repo) {
+  const modal = ensureModal();
+  const body  = document.getElementById("readmeBody");
+
+  document.getElementById("readmeTitle").textContent = repo.name.replace(/_/g, " ");
+  document.getElementById("readmeGh").href = repo.html_url;
+  body.innerHTML = '<p class="state-msg">Loading README…</p>';
+  modal.hidden = false;
+  document.body.classList.add("modal-open");
+
+  try {
+    if (!readmeCache[repo.name]) {
+      const res = await fetch(
+        `https://api.github.com/repos/${GITHUB_USERNAME}/${repo.name}/readme`,
+        { headers: { Accept: "application/vnd.github.html+json" } }
+      );
+      if (res.status === 404) {
+        readmeCache[repo.name] = "<p>This repository doesn't have a README yet.</p>";
+      } else if (!res.ok) {
+        throw new Error(`GitHub ${res.status}`);
+      } else {
+        readmeCache[repo.name] = await res.text();
+      }
+    }
+    body.innerHTML = fixReadmeLinks(readmeCache[repo.name], repo);
+    body.scrollTop = 0;
+  } catch (err) {
+    console.error(err);
+    body.innerHTML = `<p class="state-msg">Couldn't load the README right now. <a href="${repo.html_url}" target="_blank" rel="noopener">View it on GitHub ↗</a></p>`;
+  }
+}
+
+/* ============================================
    INIT
    ============================================ */
 async function init() {
@@ -311,15 +419,15 @@ async function init() {
       .filter(r => !r.fork)
       .filter(r => !EXCLUDED_REPOS.map(e => e.toLowerCase()).includes(r.name.toLowerCase()))
       .sort((a, b) => {
-  const aIdx = PINNED.indexOf(a.name);
-  const bIdx = PINNED.indexOf(b.name);
-  const aPin = aIdx !== -1;
-  const bPin = bIdx !== -1;
+        const aIdx = PINNED.indexOf(a.name);
+        const bIdx = PINNED.indexOf(b.name);
+        const aPin = aIdx !== -1;
+        const bPin = bIdx !== -1;
 
-  if (aPin && bPin) return aIdx - bIdx;   // both pinned: follow PINNED list order
-  if (aPin) return -1;                    // pinned before unpinned
-  if (bPin) return 1;
-  return new Date(b.pushed_at) - new Date(a.pushed_at);  // others: newest first
+        if (aPin && bPin) return aIdx - bIdx;   // both pinned: follow PINNED list order
+        if (aPin) return -1;                    // pinned before unpinned
+        if (bPin) return 1;
+        return new Date(b.pushed_at) - new Date(a.pushed_at);  // others: newest first
       });
 
     buildFilters(allRepos);
